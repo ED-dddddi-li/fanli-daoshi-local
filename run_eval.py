@@ -89,10 +89,36 @@ def reviewed_problem_dirs():
     return out
 
 
+MISSING_KEY_MESSAGE = """\
+错误：缺少 LLM_API_KEY，无法运行对比实验（B0 与生成器都需要调用大模型）。
+请复制 .env.example 为 .env 并填入 LLM_API_KEY，或在环境变量中设置 LLM_API_KEY 后重试。
+未修改任何已有结果文件（results/eval_raw.jsonl 等保持不变）。
+Error: LLM_API_KEY is not set; the comparison experiment (B0 and the generator) needs LLM access.
+Copy .env.example to .env and fill in LLM_API_KEY, or export LLM_API_KEY as an environment variable, then retry.
+No existing result files were modified."""
+
+
+def require_llm_config():
+    """前置检查：缺 key 时友好报错退出（退出码 2），不抛堆栈、不动任何结果文件。
+
+    必须在打开任何结果文件之前调用：历史上这里缺检查，evaluate() 先以 "w"
+    打开 eval_raw.jsonl（瞬间截断既有结果），之后才在 LLM 调用深处因
+    os.environ["LLM_API_KEY"] 抛 KeyError，导致崩溃 + 数据丢失。
+    """
+    if not llm.available():
+        print(MISSING_KEY_MESSAGE, file=sys.stderr)
+        sys.exit(2)
+
+
 def evaluate():
+    require_llm_config()
     problems = reviewed_problem_dirs()
     pt0, ct0 = token_total()
-    raw_fp = open(os.path.join(RESULTS_DIR, "eval_raw.jsonl"), "w", encoding="utf-8")
+    # 先写同目录临时文件，全部写完后 os.replace 原子替换正式文件：
+    # 中途任何失败（网络/额度/解析）都只留下临时文件，既有结果逐字节不动。
+    raw_path = os.path.join(RESULTS_DIR, "eval_raw.jsonl")
+    raw_tmp = os.path.join(RESULTS_DIR, ".eval_raw.jsonl.tmp")
+    raw_fp = open(raw_tmp, "w", encoding="utf-8")
 
     records = []
     gen_first_pass = gen_total = 0
@@ -157,6 +183,7 @@ def evaluate():
             print(f"   {name:<26} 期望={expected:<7} 本作品={ours_verdict:<7} B0={b0['verdict']}")
 
     raw_fp.close()
+    os.replace(raw_tmp, raw_path)
     pt1, ct1 = token_total()
     tokens = {"prompt": pt1 - pt0, "completion": ct1 - ct0, "total": (pt1 + ct1) - (pt0 + ct0)}
     write_summary(records, gen_first_pass, gen_total, tokens, len(problems))
@@ -239,7 +266,10 @@ def write_summary(records, gen_first_pass, gen_total, tokens, n_problems):
         lines.append("")
 
     out = os.path.join(RESULTS_DIR, "eval_summary.md")
-    open(out, "w", encoding="utf-8").write("\n".join(lines))
+    tmp = os.path.join(RESULTS_DIR, ".eval_summary.md.tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    os.replace(tmp, out)
     print(f"\n汇总已写入 {out}")
     print("\n".join(lines))
 
