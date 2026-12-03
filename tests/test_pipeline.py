@@ -47,6 +47,39 @@ def test_timeout_is_reported_as_wrong():
     assert cex is not None and cex["kind"] == "timeout"
 
 
+def test_generator_ast_bypass_rejected():
+    # st.integers.__globals__ 这类属性链必须被语法白名单拦下（自旧版移植）
+    try:
+        strategy._compile("st.integers.__globals__['__import__']('os')")
+    except Exception:  # noqa: BLE001
+        return
+    raise AssertionError("应当拒绝下划线属性链")
+
+
+def test_strict_comparison():
+    # 自旧版移植：local 版 difftest 已补回 _same 严格比较
+    assert not difftest._same(True, 1)
+    assert not difftest._same(4.0, 4)
+    assert difftest._same(1, 1)
+    assert difftest._same([1, None], [1, None])
+    assert not difftest._same([1], [1, 2])
+
+
+def test_sandbox_env_whitelist(monkeypatch):
+    # 自旧版移植：local 版 sandbox 已补回环境变量白名单
+    monkeypatch.setenv("LLM_API_KEY", "test-secret-must-not-leak")
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+        f.write("import os\ndef f(nums):\n    return os.environ.get('LLM_API_KEY')\n")
+    from fanli.sandbox import StudentRunner
+    runner = StudentRunner(f.name, "f")
+    try:
+        status, result = runner.call(([1],))
+    finally:
+        runner.close()
+        os.unlink(f.name)
+    assert status == "ok" and result is None
+
+
 def test_leak_check_blocks_reference_code():
     ref = open(os.path.join(PROBLEM, "reference.py"), encoding="utf-8").read()
     bad = {"L1": "a", "L2": "b", "L3": "改成 distinct = sorted(set(nums)) 就行"}

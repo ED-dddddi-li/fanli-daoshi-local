@@ -1,4 +1,5 @@
 """第 2–3 步：AI 读题写 Hypothesis 输入策略，并用参考解自校验。"""
+import ast
 import copy
 import re
 
@@ -33,8 +34,32 @@ def from_template(t):
     raise ValueError(f"未知模板类型: {t['type']}")
 
 
+_ALLOWED_NODES = (ast.Expression, ast.Call, ast.Attribute, ast.Name, ast.Load,
+                  ast.Constant, ast.keyword, ast.Tuple, ast.List, ast.UnaryOp,
+                  ast.USub, ast.UAdd)
+
+
+def _check_ast(tree):
+    """语法白名单：只允许 st 开头的调用、字面量与关键字参数。
+
+    光靠空 builtins 不够：st.integers.__globals__ 这类属性链仍能拿回内置函数，
+    所以这里先过一遍语法树，禁止一切下划线开头的属性与非 st 的名字。
+    （自 fanli-daoshi 旧版移植，2026-12-04 工程收尾。）
+    """
+    for node in ast.walk(tree):
+        if not isinstance(node, _ALLOWED_NODES):
+            raise ValueError(f"表达式含不允许的语法: {type(node).__name__}")
+        if isinstance(node, ast.Attribute):
+            if node.attr.startswith("_"):
+                raise ValueError(f"表达式含不允许的属性: {node.attr}")
+        if isinstance(node, ast.Name) and node.id != "st":
+            raise ValueError(f"表达式含不允许的名字: {node.id}")
+
+
 def _compile(expr):
     expr = re.sub(r"^```(?:python)?|```$", "", expr.strip(), flags=re.M).strip()
+    tree = ast.parse(expr, mode="eval")
+    _check_ast(tree)
     # 只暴露 st，不给内置函数，降低执行 AI 生成代码的风险
     strat = eval(expr, {"__builtins__": {}, "st": st}, {})
     if not isinstance(strat, st.SearchStrategy):
